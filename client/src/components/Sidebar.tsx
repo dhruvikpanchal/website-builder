@@ -1,0 +1,269 @@
+import { useEffect, useRef, useState } from 'react';
+import { BotIcon, UserIcon, EyeIcon, SendIcon, Loader2Icon } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import type { Project, Version, Message } from '../types/index.ts';
+import { makeRevision , rollbackToVersion, stopGeneration } from '../services/project.service.ts';
+import { getUserProject } from '../services/user.service.ts';
+import { toast } from 'sonner';
+
+interface SidebarProps {
+  isMenuOpen: boolean;
+  project: Project;
+  setProject: (project: Project) => void;
+  isGenerating: boolean;
+  setIsGenerating: (isGenerating: boolean) => void;
+}
+
+const Sidebar = ({
+  isMenuOpen,
+  project,
+    setProject,
+  isGenerating,
+  setIsGenerating,
+}: SidebarProps) => {
+  const [input, setInput] = useState('');
+  const [isStopping, setIsStopping] = useState(false);
+
+  const messageRef = useRef<HTMLDivElement>(null);
+  const pollRef = useRef<number | null>(null);
+
+  const stopPolling = () => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  };
+
+  const startPolling = () => {
+    if (pollRef.current) return;
+    pollRef.current = window.setInterval(() => {
+      fetchProject();
+    }, 4000);
+  };
+
+  const fetchProject = async () => {
+    try {
+      const data = await getUserProject(project.id);
+      setProject(data.project);
+      setIsGenerating(Boolean(data.isGenerating));
+      if (!data.isGenerating) {
+        stopPolling();
+      }
+    } catch (error : any) {
+      toast.error(error?.response?.data?.message || error.message);
+      console.log(error);
+    }
+  };
+
+  const handleRollback = async(versionId: string) => {
+    try {
+      const confirm = window.confirm('Are you sure you want to rollback to this version?');
+      
+      if (!confirm) return toast.error('Action cancelled');
+
+      setIsGenerating(true);
+      
+      await rollbackToVersion(project.id, versionId);
+      const data2 = await getUserProject(project.id);
+
+      toast.success(data2.message);
+      
+      setProject(data2.project);
+
+    } 
+    catch (error:any) {
+      toast.error(error?.response?.data?.message || error.message);
+      console.log(error);
+    }
+    finally{
+      setIsGenerating(false);
+    }
+  };
+
+  const handleRevisions = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setIsGenerating(true);
+      startPolling();
+
+      const data = await makeRevision(project.id, input);
+      fetchProject();
+      toast.success(data.message);
+    } 
+    catch (error : any) {
+      toast.error(error?.response?.data?.message || error.message);
+      console.log(error);
+      setIsGenerating(false);
+      stopPolling();
+    }
+    finally{
+      setInput('');
+    }
+  };
+
+  const handleStop = async () => {
+    try {
+      setIsStopping(true);
+      const data = await stopGeneration(project.id);
+      toast.success(data.message || 'Stop requested');
+      setIsGenerating(false);
+      stopPolling();
+      await fetchProject();
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message || error.message);
+    } finally {
+      setIsStopping(false);
+    }
+  };
+
+  useEffect(() => {
+    if (messageRef.current) {
+      messageRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [project.conversation?.length, isGenerating]);
+
+  useEffect(() => {
+    if (isGenerating) {
+      startPolling();
+    } else {
+      stopPolling();
+    }
+
+    return () => stopPolling();
+  }, [isGenerating]);
+
+  return (
+    <div
+      className={`h-full sm:max-w-sm p-1 bg-gray-900 border-gray-800 border-r transition-all ${isMenuOpen ? 'max-sm:w-0 overflow-hidden' : 'w-full'}`}
+    >
+      <div className="flex flex-col h-full">
+        {/* Messages container */}
+        <div className="flex-1 overflow-y-auto no-scrollbar px-3 flex flex-col gap-4">
+          {[...(project.conversation || []), ...(project.versions || [])]
+            .sort(
+              (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
+            )
+            .map((message) => {
+              const isMessage = 'content' in message;
+
+              if (isMessage) {
+                const msg = message as Message;
+                const isUser = msg.role === 'user';
+
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex items-start gap-3 ${isUser ? 'justify-end' : 'justify-start'}`}
+                  >
+                    {!isUser && (
+                      <div className="w-8 h-8 rounded-full bg-linear-to-br from-indigo-600 to-indigo-700 flex items-center justify-center">
+                        <BotIcon className="size-5 text-white" />
+                      </div>
+                    )}
+                    <div
+                      className={`max-w-[80%] p-2 px-4 rounded-2xl shadow-sm text-sm mt-5 leading-relaxed ${isUser ? 'bg-linear-to-br from-indigo-500 to-indigo-600 rounded-tr-none text-white' : ' rounded-tl-none bg-gray-800 text-gray-100'}`}
+                    >
+                      {msg.content}
+                    </div>
+                    {isUser && (
+                      <div className="w-8 h-8 rounded-full bg-gray-700 flex items-center justify-center">
+                        <UserIcon className="size-5 text-gray-200" />
+                      </div>
+                    )}
+                  </div>
+                );
+              } else {
+                const ver = message as Version;
+                return (
+                  <div
+                    key={ver.id}
+                    className={`w-4/5 mx-auto my-2 p-3 rounded-xl bg-gray-800 text-gray-100 shadow flex flex-col gap-2`}
+                  >
+                    <div className="text-xs font-medium">
+                      code updated <br />
+                      <span className="text-gray-500 text-xs font-normal">
+                        {new Date(ver.timestamp).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      {project.current_version_index === ver.id ? (
+                        <button className="px-3 py-1 rounded-md text-xs bg-gray-700">
+                          Current Version
+                        </button>
+                      ) : (
+                        <button
+                          onClick={() => handleRollback(ver.id)}
+                          className="px-3 py-1 rounded-md text-xs bg-indigo-500 hover:bg-indigo-600 text-white"
+                        >
+                          Roll back to this version
+                        </button>
+                      )}
+
+                      <Link target="_blank" to={`/preview/${project.id}/${ver.id}`}>
+                        <EyeIcon className="size-6 p-1 bg-gray-700 hover:bg-indigo-500 transition-colors rounded" />
+                      </Link>
+                    </div>
+                  </div>
+                );
+              }
+            })}
+          {isGenerating && (
+            <div className="flex items-start gap-3 justify-start">
+              <div className="w-8 h-8 rounded-full bg-linear-to-br from-indigo-600 to-indigo-700 flex items-center justify-center">
+                <BotIcon className="size-5 text-white" />
+              </div>
+
+              {/* three dot loader */}
+              <div className="flex gap-1.5 h-full items-end">
+                <span
+                  className="size-2 rounded-full animate-bounce bg-gray-600"
+                  style={{ animationDelay: '0s' }}
+                />
+                <span
+                  className="size-2 rounded-full animate-bounce bg-gray-600"
+                  style={{ animationDelay: '0.2s' }}
+                />
+                <span
+                  className="size-2 rounded-full animate-bounce bg-gray-600"
+                  style={{ animationDelay: '0.4s' }}
+                />
+              </div>
+            </div>
+          )}
+
+          <div ref={messageRef}></div>
+        </div>
+
+        {/* input */}
+        <form onSubmit={handleRevisions} className="m-3 relative">
+          <div className="flex items-center gap-2">
+            <textarea
+              rows={4}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              className="flex-1 p-3 rounded-xl resize-none text-sm outline-none ring ring-gray-700 focus:ring-indigo-500 bg-gray-800 text-gray-100 placeholder-gray-400 transition-all"
+              disabled={isGenerating}
+              placeholder="Describe your website or request changes..."
+            />
+            <button
+              type={isGenerating ? 'button' : 'submit'}
+              onClick={isGenerating ? handleStop : undefined}
+              disabled={isStopping || (!isGenerating && !input.trim())}
+              className="absolute bottom-2.5 right-2.5 rounded-full bg-linear-to-r from-indigo-500 to-indigo-600 hover:from-indigo-600 hover:to-indigo-700 text-white transition-colors disabled:opacity-60"
+            >
+              {isStopping ? (
+                <Loader2Icon className="size-7 p-1.5 text-white animate-spin" />
+              ) : isGenerating ? (
+                <span className="text-xs px-2">Stop</span>
+              ) : (
+                <SendIcon className="size-7 p-1.5 text-white" />
+              )}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+export default Sidebar;
